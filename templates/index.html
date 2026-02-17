@@ -1,0 +1,556 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Bash Manager</title>
+  <link rel="manifest" href="/manifest.json">
+  <meta name="theme-color" content="#1e1e2e">
+  <link rel="icon" href="/static/icons/icon-192.png" type="image/png">
+  <link rel="stylesheet" href="/static/css/style.css">
+  <script defer src="https://cdn.jsdelivr.net/npm/@alpinejs/focus@3.x.x/dist/cdn.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
+</head>
+<body x-data="app()" x-init="init()">
+
+  <!-- Skip link (T030) -->
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+
+  <!-- Header -->
+  <header class="header" role="banner">
+    <div class="header-left">
+      <span class="logo" aria-hidden="true">~/.bashrc</span>
+      <span class="app-title">Bash Manager</span>
+    </div>
+    <div class="header-right">
+      <button class="btn btn-sm btn-outline"
+              aria-label="Restart server"
+              @click="confirmAction('Restart Server', 'The server will restart and the page will reload. Continue?', 'restart', 'doRestart', null)">Restart</button>
+      <button class="btn btn-sm btn-danger"
+              aria-label="Shut down server"
+              @click="confirmAction('Shut Down Server', 'The server will stop and you will lose access until restarted from the terminal.', 'shutdown', 'doShutdown', null)">Shutdown</button>
+    </div>
+  </header>
+
+  <!-- Toast (T030: aria-live for status messages) -->
+  <div class="toast-container" aria-live="polite" aria-atomic="false" role="status">
+    <template x-for="t in toasts" :key="t.id">
+      <div class="toast" :class="'toast-' + t.type" x-show="t.visible"
+           x-transition:enter="toast-enter"
+           x-transition:enter-start="toast-enter-start"
+           x-transition:enter-end="toast-enter-end"
+           x-transition:leave="toast-leave"
+           x-transition:leave-start="toast-leave-start"
+           x-transition:leave-end="toast-leave-end">
+        <span class="toast-message" x-text="t.message"></span>
+        <button class="toast-close" @click="dismissToast(t)" aria-label="Dismiss notification">&times;</button>
+      </div>
+    </template>
+  </div>
+
+  <!-- Error messages (T030: aria-live assertive for errors) -->
+  <div class="sr-only" aria-live="assertive" aria-atomic="true" x-text="errorAnnouncement"></div>
+
+  <!-- Confirm Modal (T030: dialog role, aria-modal, focus management) -->
+  <div class="modal-backdrop" x-show="confirmModal.show" @click.self="confirmModal.show = false" x-transition x-cloak>
+    <div class="modal modal-confirm"
+         role="dialog"
+         aria-modal="true"
+         :aria-labelledby="'confirm-title'"
+         :aria-describedby="'confirm-desc'"
+         x-trap.noscroll="confirmModal.show">
+      <div class="modal-header">
+        <h3 id="confirm-title" x-text="confirmModal.title"></h3>
+      </div>
+      <div class="modal-body">
+        <p id="confirm-desc" x-text="confirmModal.message"></p>
+      </div>
+      <div class="modal-footer">
+        <button class="btn" @click="confirmModal.show = false">Cancel</button>
+        <button class="btn"
+                :class="confirmModal.variant === 'shutdown' || confirmModal.variant === 'delete' ? 'btn-danger' : 'btn-primary'"
+                @click="executeConfirm()"
+                x-text="getConfirmButtonLabel()">
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Restart overlay -->
+  <div class="overlay" x-show="restarting" x-transition x-cloak role="alert" aria-live="assertive">
+    <div class="overlay-content">
+      <div class="restart-spinner" aria-hidden="true"></div>
+      <h2 class="restart-title">Restarting Server</h2>
+      <p x-show="restartCountdown > 0" x-text="'Reconnecting in ' + restartCountdown + 's...'"></p>
+      <p x-show="restartCountdown <= 0">Waiting for server...</p>
+    </div>
+  </div>
+
+  <!-- Disconnected overlay -->
+  <div class="overlay" x-show="disconnected && !restarting" x-transition x-cloak role="alert" aria-live="assertive">
+    <div class="overlay-content">
+      <h2>Server Disconnected</h2>
+      <p>The Bash Manager server has stopped.</p>
+      <p class="muted">Restart from the terminal or desktop launcher.</p>
+    </div>
+  </div>
+
+  <!-- Tabs (T030: tablist/tab/tabpanel ARIA, T031: mobile hamburger) -->
+  <nav class="tabs-wrapper" aria-label="Main navigation">
+    <button class="mobile-menu-toggle" @click="mobileMenuOpen = !mobileMenuOpen"
+            :aria-expanded="mobileMenuOpen.toString()"
+            aria-controls="tab-list"
+            aria-label="Toggle navigation menu">
+      <span class="hamburger-icon" aria-hidden="true"></span>
+    </button>
+    <div class="tabs" :class="{ 'tabs-open': mobileMenuOpen }" role="tablist" aria-label="Content sections" id="tab-list">
+      <button class="tab" role="tab"
+              :class="{ active: tab === 'variables' }"
+              :aria-selected="(tab === 'variables').toString()"
+              aria-controls="panel-variables"
+              id="tab-variables"
+              @click="tab = 'variables'; loadVariables(); mobileMenuOpen = false">
+        Variables
+        <span class="badge" x-show="stats.variables > 0" x-text="stats.variables" aria-label="count"></span>
+      </button>
+      <button class="tab" role="tab"
+              :class="{ active: tab === 'aliases' }"
+              :aria-selected="(tab === 'aliases').toString()"
+              aria-controls="panel-aliases"
+              id="tab-aliases"
+              @click="tab = 'aliases'; loadAliases(); mobileMenuOpen = false">
+        Aliases
+        <span class="badge" x-show="stats.aliases > 0" x-text="stats.aliases" aria-label="count"></span>
+      </button>
+      <button class="tab" role="tab"
+              :class="{ active: tab === 'path' }"
+              :aria-selected="(tab === 'path').toString()"
+              aria-controls="panel-path"
+              id="tab-path"
+              @click="tab = 'path'; loadPath(); mobileMenuOpen = false">
+        PATH
+        <span class="badge" x-show="stats.path > 0" x-text="stats.path" aria-label="count"></span>
+      </button>
+      <button class="tab" role="tab"
+              :class="{ active: tab === 'issues' }"
+              :aria-selected="(tab === 'issues').toString()"
+              aria-controls="panel-issues"
+              id="tab-issues"
+              @click="tab = 'issues'; loadIssues(); mobileMenuOpen = false">
+        Issues
+        <span class="badge badge-warn" x-show="stats.issues > 0" x-text="stats.issues" aria-label="issue count"></span>
+      </button>
+      <button class="tab" role="tab"
+              :class="{ active: tab === 'backups' }"
+              :aria-selected="(tab === 'backups').toString()"
+              aria-controls="panel-backups"
+              id="tab-backups"
+              @click="tab = 'backups'; loadBackups(); mobileMenuOpen = false">
+        Backups
+      </button>
+      <button class="tab" role="tab"
+              :class="{ active: tab === 'tools' }"
+              :aria-selected="(tab === 'tools').toString()"
+              aria-controls="panel-tools"
+              id="tab-tools"
+              @click="tab = 'tools'; mobileMenuOpen = false">
+        Tools
+      </button>
+    </div>
+  </nav>
+
+  <!-- Search bar (T030: aria-label on input) -->
+  <div class="search-bar" x-show="['variables', 'aliases', 'path'].indexOf(tab) !== -1">
+    <label for="search-input" class="sr-only">Filter items</label>
+    <input type="text" id="search-input" x-model="search" placeholder="Filter..." class="input search-input" aria-label="Filter items in current tab">
+  </div>
+
+  <!-- Main Content (T030: tabpanels with aria-labelledby) -->
+  <main class="content" id="main-content">
+
+    <!-- VARIABLES TAB -->
+    <section x-show="tab === 'variables'" role="tabpanel" id="panel-variables" aria-labelledby="tab-variables">
+      <form class="add-form" @submit.prevent="addVariable()" aria-label="Add new variable">
+        <div class="form-field">
+          <label for="new-var-key" class="sr-only">Variable name</label>
+          <input type="text" id="new-var-key" x-model="newVar.key" placeholder="VAR_NAME" class="input" aria-required="true" aria-label="Variable name">
+        </div>
+        <div class="form-field form-field-wide">
+          <label for="new-var-value" class="sr-only">Variable value</label>
+          <input type="text" id="new-var-value" x-model="newVar.value" placeholder="value" class="input input-wide" aria-label="Variable value">
+        </div>
+        <button type="submit" class="btn btn-primary">Add</button>
+      </form>
+
+      <div class="table-wrap" role="region" aria-label="Variables list" tabindex="0">
+        <table aria-label="Environment variables">
+          <thead>
+            <tr><th scope="col">Key</th><th scope="col">Value</th><th scope="col" class="col-actions">Actions</th></tr>
+          </thead>
+          <tbody>
+            <template x-for="(v, vIdx) in filteredVariables" :key="v.line_number">
+              <tr :class="{ 'kb-selected': isSelected(vIdx) }">
+                <td><code x-text="v.key"></code></td>
+                <td>
+                  <template x-if="editingLine !== v.line_number">
+                    <div class="value-cell">
+                      <span class="value-text" :class="{ 'secret-masked': v.is_secret && !v.revealed }"
+                            x-text="v.revealed ? v.real_value : v.value"></span>
+                      <button x-show="v.is_secret" class="btn btn-xs btn-ghost"
+                              @click="toggleReveal(v)"
+                              :aria-label="v.revealed ? 'Hide secret value for ' + v.key : 'Reveal secret value for ' + v.key"
+                              :aria-expanded="v.revealed.toString()">
+                        <span x-text="v.revealed ? 'Hide' : 'Show'"></span>
+                      </button>
+                    </div>
+                  </template>
+                  <template x-if="editingLine === v.line_number">
+                    <div>
+                      <label :for="'edit-var-' + v.line_number" class="sr-only" x-text="'Edit value for ' + v.key"></label>
+                      <input type="text" :id="'edit-var-' + v.line_number" x-model="editValue" class="input input-inline"
+                             :aria-label="'Edit value for ' + v.key"
+                             @keyup.enter="saveEdit(v)" @keyup.escape="cancelEdit()">
+                    </div>
+                  </template>
+                </td>
+                <td class="col-actions">
+                  <template x-if="editingLine !== v.line_number">
+                    <div class="action-btns">
+                      <button class="btn btn-xs" @click="startEdit(v)"
+                              :disabled="!v.editable"
+                              :aria-label="'Edit variable ' + v.key">Edit</button>
+                      <button class="btn btn-xs btn-danger"
+                              @click="confirmAction('Delete Variable', 'Delete ' + v.key + '? This will remove it from your .bashrc.', 'delete', 'doDeleteVariable', v)"
+                              :disabled="!v.editable"
+                              :aria-label="'Delete variable ' + v.key">Del</button>
+                    </div>
+                  </template>
+                  <template x-if="editingLine === v.line_number">
+                    <div class="action-btns">
+                      <button class="btn btn-xs btn-primary" @click="saveEdit(v)" :aria-label="'Save changes to ' + v.key">Save</button>
+                      <button class="btn btn-xs" @click="cancelEdit()" aria-label="Cancel editing">Cancel</button>
+                    </div>
+                  </template>
+                </td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ALIASES TAB -->
+    <section x-show="tab === 'aliases'" role="tabpanel" id="panel-aliases" aria-labelledby="tab-aliases">
+      <form class="add-form" @submit.prevent="addAlias()" aria-label="Add new alias">
+        <div class="form-field">
+          <label for="new-alias-name" class="sr-only">Alias name</label>
+          <input type="text" id="new-alias-name" x-model="newAlias.name" placeholder="alias_name" class="input" aria-required="true" aria-label="Alias name">
+        </div>
+        <div class="form-field form-field-wide">
+          <label for="new-alias-command" class="sr-only">Alias command</label>
+          <input type="text" id="new-alias-command" x-model="newAlias.command" placeholder="command" class="input input-wide" aria-required="true" aria-label="Alias command">
+        </div>
+        <button type="submit" class="btn btn-primary">Add</button>
+      </form>
+
+      <div class="table-wrap" role="region" aria-label="Aliases list" tabindex="0">
+        <table aria-label="Shell aliases">
+          <thead>
+            <tr><th scope="col">Name</th><th scope="col">Command</th><th scope="col" class="col-actions">Actions</th></tr>
+          </thead>
+          <tbody>
+            <template x-for="(a, aIdx) in filteredAliases" :key="a.line_number">
+              <tr :class="{ 'kb-selected': isSelected(aIdx) }">
+                <td><code x-text="a.key"></code></td>
+                <td>
+                  <template x-if="editingLine !== a.line_number">
+                    <code class="alias-cmd" x-text="a.value"></code>
+                  </template>
+                  <template x-if="editingLine === a.line_number">
+                    <div>
+                      <label :for="'edit-alias-' + a.line_number" class="sr-only" x-text="'Edit command for ' + a.key"></label>
+                      <input type="text" :id="'edit-alias-' + a.line_number" x-model="editValue" class="input input-inline"
+                             :aria-label="'Edit command for ' + a.key"
+                             @keyup.enter="saveAliasEdit(a)" @keyup.escape="cancelEdit()">
+                    </div>
+                  </template>
+                </td>
+                <td class="col-actions">
+                  <template x-if="editingLine !== a.line_number">
+                    <div class="action-btns">
+                      <button class="btn btn-xs" @click="startEdit(a)"
+                              :disabled="!a.editable"
+                              :aria-label="'Edit alias ' + a.key">Edit</button>
+                      <button class="btn btn-xs btn-danger"
+                              @click="confirmAction('Delete Alias', 'Delete alias ' + a.key + '? This will remove it from your .bashrc.', 'delete', 'doDeleteAlias', a)"
+                              :disabled="!a.editable"
+                              :aria-label="'Delete alias ' + a.key">Del</button>
+                    </div>
+                  </template>
+                  <template x-if="editingLine === a.line_number">
+                    <div class="action-btns">
+                      <button class="btn btn-xs btn-primary" @click="saveAliasEdit(a)" :aria-label="'Save changes to ' + a.key">Save</button>
+                      <button class="btn btn-xs" @click="cancelEdit()" aria-label="Cancel editing">Cancel</button>
+                    </div>
+                  </template>
+                </td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- PATH TAB -->
+    <section x-show="tab === 'path'" role="tabpanel" id="panel-path" aria-labelledby="tab-path">
+      <form class="add-form" @submit.prevent="addPath()" aria-label="Add new PATH entry">
+        <div class="form-field form-field-wide">
+          <label for="new-path-dir" class="sr-only">Directory path</label>
+          <input type="text" id="new-path-dir" x-model="newPath.dir" placeholder="/path/to/dir" class="input input-wide" aria-required="true" aria-label="Directory path">
+        </div>
+        <div class="form-field">
+          <label for="new-path-type" class="sr-only">Prepend or append</label>
+          <select id="new-path-type" x-model="newPath.prepend" class="input select-sm" aria-label="Prepend or append to PATH">
+            <option value="true">Prepend</option>
+            <option value="false">Append</option>
+          </select>
+        </div>
+        <button type="submit" class="btn btn-primary">Add</button>
+        <button type="button" class="btn btn-outline" @click="deduplicatePaths()" aria-label="Remove duplicate PATH entries">Remove Duplicates</button>
+      </form>
+
+      <div class="table-wrap" role="region" aria-label="PATH entries list" tabindex="0">
+        <table aria-label="PATH entries">
+          <thead>
+            <tr><th scope="col">Directory</th><th scope="col">Type</th><th scope="col">Status</th><th scope="col" class="col-actions">Actions</th></tr>
+          </thead>
+          <tbody>
+            <template x-for="(p, pIdx) in filteredPath" :key="p.line_number">
+              <tr :class="{ 'row-duplicate': p.is_duplicate, 'kb-selected': isSelected(pIdx) }">
+                <td><code x-text="p.value"></code></td>
+                <td><span class="tag" x-text="p.type === 'path_prepend' ? 'prepend' : 'append'"></span></td>
+                <td>
+                  <span x-show="p.is_duplicate" class="tag tag-warn">duplicate</span>
+                  <span x-show="p.in_block" class="tag tag-info">in block</span>
+                </td>
+                <td class="col-actions">
+                  <button class="btn btn-xs btn-danger"
+                          @click="confirmAction('Remove PATH Entry', 'Remove ' + p.value + ' from PATH?', 'delete', 'doDeletePath', p)"
+                          :disabled="!p.editable"
+                          :aria-label="'Remove PATH entry ' + p.value">Del</button>
+                </td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ISSUES TAB -->
+    <section x-show="tab === 'issues'" role="tabpanel" id="panel-issues" aria-labelledby="tab-issues">
+      <div class="issues-header">
+        <div class="issue-summary" role="status" aria-label="Issue summary">
+          <span class="issue-count error" x-show="issueSummary.error > 0">
+            <span x-text="issueSummary.error"></span> errors
+          </span>
+          <span class="issue-count warning" x-show="issueSummary.warning > 0">
+            <span x-text="issueSummary.warning"></span> warnings
+          </span>
+          <span class="issue-count info" x-show="issueSummary.info > 0">
+            <span x-text="issueSummary.info"></span> info
+          </span>
+          <span x-show="issues.length === 0" class="issue-count ok">No issues found</span>
+        </div>
+        <button class="btn btn-outline" @click="loadIssues()" aria-label="Re-scan for issues">Re-scan</button>
+      </div>
+
+      <div class="issues-list" role="list" aria-label="Detected issues">
+        <template x-for="(issue, i) in issues" :key="i">
+          <div class="issue-card" :class="'issue-' + issue.severity + (isSelected(i) ? ' kb-selected' : '')" role="listitem">
+            <div class="issue-badge" x-text="issue.severity" aria-hidden="true"></div>
+            <div class="issue-body">
+              <div class="issue-category" x-text="issue.category.replace('_', ' ')"></div>
+              <div class="issue-message" x-text="issue.message"></div>
+              <div class="issue-lines">
+                Lines: <span x-text="issue.lines.join(', ')"></span>
+              </div>
+            </div>
+            <div class="issue-actions" x-show="issue.fix_action">
+              <button class="btn btn-xs btn-primary" @click="fixIssue(issue)" :aria-label="'Fix issue: ' + issue.message">Fix</button>
+            </div>
+          </div>
+        </template>
+      </div>
+    </section>
+
+    <!-- BACKUPS TAB -->
+    <section x-show="tab === 'backups'" role="tabpanel" id="panel-backups" aria-labelledby="tab-backups">
+      <div class="add-form">
+        <button class="btn btn-primary" @click="createBackup()" aria-label="Create a new backup of your bashrc">Create Backup Now</button>
+      </div>
+
+      <div class="table-wrap" role="region" aria-label="Backups list" tabindex="0">
+        <table aria-label="Backup files">
+          <thead>
+            <tr><th scope="col">Backup</th><th scope="col">Created</th><th scope="col">Size</th><th scope="col" class="col-actions">Actions</th></tr>
+          </thead>
+          <tbody>
+            <template x-for="(b, bIdx) in backups" :key="b.name">
+              <tr :class="{ 'kb-selected': isSelected(bIdx) }">
+                <td><code x-text="b.name"></code></td>
+                <td x-text="formatDate(b.created)"></td>
+                <td x-text="formatSize(b.size)"></td>
+                <td class="col-actions">
+                  <div class="action-btns">
+                    <button class="btn btn-xs" @click="diffBackup(b)" :aria-label="'View diff for ' + b.name">Diff</button>
+                    <button class="btn btn-xs btn-primary"
+                            @click="confirmAction('Restore Backup', 'Restore from ' + b.name + '? Your current .bashrc will be backed up first.', 'restore', 'doRestoreBackup', b)"
+                            :aria-label="'Restore from ' + b.name">Restore</button>
+                    <button class="btn btn-xs btn-danger"
+                            @click="confirmAction('Delete Backup', 'Permanently delete backup ' + b.name + '?', 'delete', 'doDeleteBackup', b)"
+                            :aria-label="'Delete backup ' + b.name">Del</button>
+                  </div>
+                </td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Diff modal (T030: dialog, aria-modal, focus trap) -->
+      <div class="modal-backdrop" x-show="showDiff" @click.self="showDiff = false" x-transition x-cloak>
+        <div class="modal modal-diff"
+             role="dialog"
+             aria-modal="true"
+             :aria-label="'Diff comparison for ' + diffData.backup"
+             x-trap.noscroll="showDiff">
+          <div class="modal-header">
+            <h3>Diff: <span x-text="diffData.backup"></span></h3>
+            <button class="btn btn-xs" @click="showDiff = false" aria-label="Close diff viewer">Close</button>
+          </div>
+          <div class="diff-container">
+            <div x-show="diffHtml" x-html="diffHtml"></div>
+            <div x-show="!diffHtml && showDiff" class="diff-no-changes">
+              <template x-if="diffData.has_changes && diffData.diff">
+                <pre class="diff-fallback" x-text="diffData.diff"></pre>
+              </template>
+              <template x-if="!diffData.has_changes || !diffData.diff">
+                <p>No differences found between this backup and the current .bashrc</p>
+              </template>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TOOLS TAB -->
+    <section x-show="tab === 'tools'" role="tabpanel" id="panel-tools" aria-labelledby="tab-tools">
+      <div class="tools-grid">
+        <!-- Export Card -->
+        <div class="tool-card">
+          <h3 id="export-heading">Export</h3>
+          <p class="tool-desc">Export sections of your .bashrc as JSON for backup or sharing.</p>
+          <fieldset class="export-checkboxes" aria-labelledby="export-heading">
+            <legend class="sr-only">Select sections to export</legend>
+            <label class="checkbox-label">
+              <input type="checkbox" x-model="exportSections.variables"> Variables
+            </label>
+            <label class="checkbox-label">
+              <input type="checkbox" x-model="exportSections.aliases"> Aliases
+            </label>
+            <label class="checkbox-label">
+              <input type="checkbox" x-model="exportSections.path"> PATH entries
+            </label>
+          </fieldset>
+          <div class="tool-actions">
+            <button class="btn btn-primary" @click="doExport()" aria-label="Export selected sections as JSON">Export JSON</button>
+            <button class="btn btn-outline" @click="doExportDownload()" aria-label="Download selected sections as JSON file">Download File</button>
+          </div>
+          <div x-show="exportResult" class="export-result">
+            <label for="export-result-text" class="sr-only">Export result JSON</label>
+            <textarea id="export-result-text" class="input export-textarea" x-model="exportResult" readonly @click="$event.target.select()" aria-label="Exported JSON data"></textarea>
+          </div>
+        </div>
+
+        <!-- Import Card -->
+        <div class="tool-card">
+          <h3 id="import-heading">Import</h3>
+          <p class="tool-desc">Import sections from a previously exported JSON. A backup is created automatically before import.</p>
+          <div class="import-input">
+            <label for="import-textarea" class="sr-only">Paste JSON to import</label>
+            <textarea id="import-textarea" class="input import-textarea" x-model="importText"
+                      placeholder="Paste exported JSON here..." aria-label="JSON data to import"></textarea>
+            <div class="import-or" aria-hidden="true">or</div>
+            <label class="btn btn-outline import-file-btn">
+              <span>Choose File</span>
+              <input type="file" accept=".json,application/json" @change="handleImportFile($event)" style="display:none" aria-label="Upload JSON file to import">
+            </label>
+          </div>
+          <div class="tool-actions">
+            <button class="btn btn-primary" @click="doImport()" :disabled="!importText" aria-label="Import the provided JSON data">Import</button>
+          </div>
+          <div x-show="importResult" class="import-result" role="status" aria-live="polite">
+            <h4>Import Results</h4>
+            <template x-if="importResult">
+              <div>
+                <template x-for="section in ['variables', 'aliases', 'path']" :key="section">
+                  <div x-show="importResult.summary.added[section] || importResult.summary.skipped[section]" class="import-section-result">
+                    <strong x-text="section"></strong>:
+                    <span class="import-added" x-show="importResult.summary.added[section] && importResult.summary.added[section].length > 0"
+                          x-text="'Added ' + importResult.summary.added[section].length"></span>
+                    <span x-show="importResult.summary.added[section] && importResult.summary.added[section].length > 0 && importResult.summary.skipped[section] && importResult.summary.skipped[section].length > 0">, </span>
+                    <span class="import-skipped" x-show="importResult.summary.skipped[section] && importResult.summary.skipped[section].length > 0"
+                          x-text="'Skipped ' + importResult.summary.skipped[section].length + ' (duplicate)'"></span>
+                  </div>
+                </template>
+              </div>
+            </template>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Keyboard Shortcuts Modal (T029) -->
+  <div class="modal-backdrop" x-show="showShortcuts" @click.self="showShortcuts = false" x-transition x-cloak>
+    <div class="modal modal-shortcuts" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
+      <div class="modal-header">
+        <h3>Keyboard Shortcuts</h3>
+        <button class="btn btn-xs" @click="showShortcuts = false" aria-label="Close shortcuts help">Close</button>
+      </div>
+      <div class="modal-body shortcuts-body">
+        <div class="shortcuts-section">
+          <h4>Navigation</h4>
+          <dl class="shortcut-list">
+            <div class="shortcut-row"><dt><kbd>1</kbd>-<kbd>6</kbd></dt><dd>Switch tabs</dd></div>
+            <div class="shortcut-row"><dt><kbd>j</kbd> / <kbd>&darr;</kbd></dt><dd>Next item</dd></div>
+            <div class="shortcut-row"><dt><kbd>k</kbd> / <kbd>&uarr;</kbd></dt><dd>Previous item</dd></div>
+            <div class="shortcut-row"><dt><kbd>/</kbd></dt><dd>Focus search</dd></div>
+          </dl>
+        </div>
+        <div class="shortcuts-section">
+          <h4>Actions</h4>
+          <dl class="shortcut-list">
+            <div class="shortcut-row"><dt><kbd>n</kbd></dt><dd>New item</dd></div>
+            <div class="shortcut-row"><dt><kbd>Enter</kbd></dt><dd>Edit selected</dd></div>
+            <div class="shortcut-row"><dt><kbd>d</kbd></dt><dd>Delete selected</dd></div>
+            <div class="shortcut-row"><dt><kbd>Esc</kbd></dt><dd>Deselect / Cancel</dd></div>
+          </dl>
+        </div>
+        <div class="shortcuts-section">
+          <h4>General</h4>
+          <dl class="shortcut-list">
+            <div class="shortcut-row"><dt><kbd>?</kbd></dt><dd>Toggle this help</dd></div>
+          </dl>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Keyboard shortcut hint (T029) -->
+  <div class="kb-hint" aria-hidden="true">Press <kbd>?</kbd> for keyboard shortcuts</div>
+
+  <script src="/static/js/app.js"></script>
+</body>
+</html>

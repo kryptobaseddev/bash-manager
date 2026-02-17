@@ -1,0 +1,54 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bash-manager"
+dynamic = ["version"]
+description = "Local web GUI for managing ~/.bashrc — variables, aliases, PATH, secrets, and issue detection"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.12"
+authors = [
+    {name = "Keaton Hoskins"},
+]
+keywords = ["bashrc", "shell", "configuration", "gui", "flask"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Web Environment",
+    "Framework :: Flask",
+    "Intended Audience :: Developers",
+    "Intended Audience :: System Administrators",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: System :: Systems Administration",
+    "Topic :: Utilities",
+]
+dependencies = [
+    "flask>=3.1",
+]
+
+[project.urls]
+Homepage = "https://github.com/kryptobaseddev/bash-manager"
+Repository = "https://github.com/kryptobaseddev/bash-manager"
+Issues = "https://github.com/kryptobaseddev/bash-manager/issues"
+Changelog = "https://github.com/kryptobaseddev/bash-manager/blob/main/CHANGELOG.md"
+
+[project.scripts]
+bash-manager = "app:main"
+
+[tool.setuptools.dynamic]
+version = {file = "VERSION"}
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-v --tb=short"
+
+[tool.setuptools.packages.find]
+include = ["bashrc_parser*", "routes*"]
+
+[tool.setuptools.package-data]
+"*" = ["templates/*.html", "static/**/*"]
